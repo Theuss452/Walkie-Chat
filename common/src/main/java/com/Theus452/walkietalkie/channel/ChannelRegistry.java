@@ -202,6 +202,14 @@ public final class ChannelRegistry extends SavedData {
         return true;
     }
 
+    public boolean isMember(String frequency, UUID playerId) {
+        ChannelDefinition definition = channels.get(frequency);
+        if (definition == null || playerId == null) {
+            return false;
+        }
+        return definition.members().contains(playerId);
+    }
+
     public void revokeFrequencyAccess(String frequency) {
         ChannelDefinition definition = channels.get(frequency);
         if (definition != null) {

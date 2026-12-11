@@ -33,14 +33,51 @@ public final class ConnectionManager {
     private ConnectionManager() {
     }
 
+    public static boolean hasPendingDisconnect(UUID playerId, String frequency) {
+        if (playerId == null || frequency == null || frequency.isEmpty()) {
+            return false;
+        }
+        Map<String, Long> timers = DISCONNECTION_TIMERS.get(playerId);
+        if (timers == null) {
+            return false;
+        }
+        Long expiresAt = timers.get(frequency);
+        if (expiresAt == null) {
+            return false;
+        }
+        if (System.currentTimeMillis() > expiresAt) {
+            return false;
+        }
+        return true;
+    }
+
+    public static boolean hasPendingDisconnectForFrequency(String frequency) {
+        if (frequency == null || frequency.isEmpty()) {
+            return false;
+        }
+        long now = System.currentTimeMillis();
+        for (Map<String, Long> timers : DISCONNECTION_TIMERS.values()) {
+            Long expiresAt = timers.get(frequency);
+            if (expiresAt != null && now <= expiresAt) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static void playerDroppedWalkieTalkie(ServerPlayer player, String frequency) {
-        if (player == null || player.server == null || frequency.isEmpty()) {
+        if (player == null || player.server == null || frequency == null || frequency.isEmpty()) {
             return;
         }
         if (ChannelRegistry.get(player.server).getChannel(frequency) == null && !WalkieBlockRegistry.hasFrequency(frequency)) {
             return;
         }
-        if (countWalkieTalkiesWithFrequency(player, frequency) == 0) {
+        if (hasPendingDisconnect(player.getUUID(), frequency)) {
+            return;
+        }
+        if (countWalkieTalkiesWithFrequency(player, frequency) == 0
+                && !WalkieBlockRegistry.hasOwnedFrequency(player.getUUID(), frequency)
+                && !WalkieBlockRegistry.isPlayerConnectedToAnyBlock(player.getUUID(), frequency)) {
             DISCONNECTION_TIMERS
                     .computeIfAbsent(player.getUUID(), key -> new HashMap<>())
                     .put(frequency, System.currentTimeMillis() + TIMEOUT);
@@ -48,6 +85,9 @@ public final class ConnectionManager {
     }
 
     public static void playerPickedUpWalkieTalkie(ServerPlayer player, String frequency, int expectedCount) {
+        if (player == null || player.server == null || frequency == null || frequency.isEmpty()) {
+            return;
+        }
         UUID playerId = player.getUUID();
         boolean recoveredConnection = false;
         Map<String, Long> timers = DISCONNECTION_TIMERS.get(playerId);
@@ -59,27 +99,42 @@ public final class ConnectionManager {
         }
         ChannelRegistry registry = ChannelRegistry.get(player.server);
         ChannelRegistry.ChannelDefinition definition = registry.getChannel(frequency);
+        if (definition == null && !WalkieBlockRegistry.hasFrequency(frequency)) {
+            clearGhostFrequency(player, frequency);
+            return;
+        }
         if (definition != null) {
+            if (definition.passwordProtected() && !registry.hasAccess(playerId, frequency)) {
+                return;
+            }
+            boolean wasMember = definition.members().contains(playerId);
             registry.addMember(frequency, playerId, player.getDisplayName().getString(), player.server);
+            if (recoveredConnection || wasMember) {
+                return;
+            }
+        } else {
+            if (recoveredConnection) {
+                return;
+            }
         }
         if (countWalkieTalkiesWithFrequency(player, frequency) != expectedCount) {
             return;
         }
         player.sendSystemMessage(Component.translatable("message.walkietalkie.join.self", frequency).withStyle(ChatFormatting.GREEN));
-        if (recoveredConnection) {
-            return;
-        }
         Component joinMessage = Component.literal("[Walkie-Talkie] ").withStyle(ChatFormatting.GREEN)
                 .append(Component.translatable("message.walkietalkie.join.other", player.getDisplayName())
                         .withStyle(ChatFormatting.YELLOW));
         for (ServerPlayer otherPlayer : player.server.getPlayerList().getPlayers()) {
-            if (otherPlayer != player && ChannelManager.isPlayerOnFrequency(otherPlayer, frequency)) {
+            if (otherPlayer != player && com.Theus452.walkietalkie.util.WalkieMessageHelper.isAudibleOnFrequency(otherPlayer, frequency)) {
                 otherPlayer.sendSystemMessage(joinMessage);
             }
         }
     }
 
     public static void cancelDisconnect(ServerPlayer player, String frequency) {
+        if (player == null || frequency == null) {
+            return;
+        }
         UUID playerId = player.getUUID();
         Map<String, Long> timers = DISCONNECTION_TIMERS.get(playerId);
         if (timers != null) {
@@ -95,7 +150,7 @@ public final class ConnectionManager {
     }
 
     public static void onPlayerPlacedWalkieBlock(ServerPlayer player, String frequency) {
-        if (player != null && !frequency.isEmpty() && player.server != null) {
+        if (player != null && frequency != null && !frequency.isEmpty() && player.server != null) {
             syncActiveChannels(player.server);
         }
     }
@@ -116,17 +171,31 @@ public final class ConnectionManager {
         }
     }
 
+    public static void onPlayerLoggedOut(UUID playerId) {
+        if (playerId == null) {
+            return;
+        }
+        ACTIVE_FREQUENCIES.remove(playerId);
+        LAST_SENT_HASHES.remove(playerId);
+    }
+
     public static void tick(MinecraftServer server) {
         ensureServer(server);
         tickCounter++;
-        ChannelManager.cleanup(server);
+        WalkieBlockRegistry.pruneStaleConnections(server);
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
             ChannelManager.sanitizePlayerWalkies(player);
             UUID playerId = player.getUUID();
             Set<String> currentFrequencies = collectCurrentFrequencies(player);
+            boolean firstSight = !ACTIVE_FREQUENCIES.containsKey(playerId);
+            if (firstSight) {
+                ensureMembershipSilently(player, currentFrequencies);
+                ACTIVE_FREQUENCIES.put(playerId, currentFrequencies);
+                continue;
+            }
             Set<String> previousFrequencies = ACTIVE_FREQUENCIES.getOrDefault(playerId, Set.of());
             for (String frequency : previousFrequencies) {
-                if (!currentFrequencies.contains(frequency) && !hasDisconnectTimer(playerId, frequency)) {
+                if (!currentFrequencies.contains(frequency) && !hasPendingDisconnect(playerId, frequency)) {
                     playerDroppedWalkieTalkie(player, frequency);
                 }
             }
@@ -145,6 +214,7 @@ public final class ConnectionManager {
         LAST_SENT_HASHES.keySet().removeIf(playerId -> !onlinePlayers.contains(playerId));
 
         long now = System.currentTimeMillis();
+        ChannelManager.cleanup(server);
         boolean expiredAny = expireDisconnectTimers(server, now);
         boolean removedAny = removeEmptyChannels(server, now);
         if (expiredAny || removedAny || tickCounter % 10 == 0) {
@@ -189,6 +259,48 @@ public final class ConnectionManager {
             LAST_SENT_HASHES.clear();
             tickCounter = 0;
             activeServer = server;
+        }
+    }
+
+    private static void ensureMembershipSilently(ServerPlayer player, Set<String> frequencies) {
+        if (player == null || player.server == null || frequencies == null || frequencies.isEmpty()) {
+            return;
+        }
+        ChannelRegistry registry = ChannelRegistry.get(player.server);
+        for (String frequency : frequencies) {
+            ChannelRegistry.ChannelDefinition definition = registry.getChannel(frequency);
+            if (definition == null) {
+                continue;
+            }
+            if (definition.passwordProtected() && !registry.hasAccess(player.getUUID(), frequency)) {
+                continue;
+            }
+            if (!definition.members().contains(player.getUUID())) {
+                registry.addMember(frequency, player.getUUID(), player.getDisplayName().getString(), player.server);
+            }
+        }
+    }
+
+    private static void clearGhostFrequency(ServerPlayer player, String frequency) {
+        boolean changed = false;
+        for (ItemStack stack : player.getInventory().items) {
+            if (stack.getItem() instanceof WalkieTalkieItem && frequency.equals(WalkieTalkieItem.getFrequency(stack))) {
+                WalkieTalkieItem.setFrequency(stack, "");
+                changed = true;
+            }
+        }
+        for (ItemStack stack : player.getInventory().offhand) {
+            if (stack.getItem() instanceof WalkieTalkieItem && frequency.equals(WalkieTalkieItem.getFrequency(stack))) {
+                WalkieTalkieItem.setFrequency(stack, "");
+                changed = true;
+            }
+        }
+        if (changed) {
+            player.getInventory().setChanged();
+        }
+        Set<String> active = ACTIVE_FREQUENCIES.get(player.getUUID());
+        if (active != null) {
+            active.remove(frequency);
         }
     }
 
@@ -265,6 +377,15 @@ public final class ConnectionManager {
         WalkieBlockRegistry.addConnectedFrequencies(player.getUUID(), frequencies);
         collectCurrentFrequencies(player, player.getInventory().items, frequencies);
         collectCurrentFrequencies(player, player.getInventory().offhand, frequencies);
+        frequencies.removeIf(frequency -> {
+            if (frequency == null || frequency.isEmpty()) {
+                return true;
+            }
+            if (ChannelRegistry.get(player.server).getChannel(frequency) == null && !WalkieBlockRegistry.hasFrequency(frequency)) {
+                return true;
+            }
+            return false;
+        });
         return frequencies;
     }
 
@@ -291,6 +412,16 @@ public final class ConnectionManager {
                 expiredAny[0] = true;
                 String frequency = timerEntry.getKey();
                 boolean disconnected = player == null || countWalkieTalkiesWithFrequency(player, frequency) == 0;
+                if (player != null) {
+                    if (!WalkieBlockRegistry.hasOwnedFrequency(playerId, frequency)
+                            && !WalkieBlockRegistry.isPlayerConnectedToAnyBlock(playerId, frequency)
+                            && hasPendingDisconnect(playerId, frequency) == false) {
+                        disconnected = disconnected && true;
+                    } else if (WalkieBlockRegistry.hasOwnedFrequency(playerId, frequency)
+                            || WalkieBlockRegistry.isPlayerConnectedToAnyBlock(playerId, frequency)) {
+                        disconnected = false;
+                    }
+                }
                 if (disconnected) {
                     Component lostMessage = Component.literal("[Walkie-Talkie] ").withStyle(ChatFormatting.GREEN)
                             .append(Component.translatable(
@@ -299,11 +430,15 @@ public final class ConnectionManager {
                             ).withStyle(ChatFormatting.YELLOW));
                     for (ServerPlayer otherPlayer : server.getPlayerList().getPlayers()) {
                         if (!otherPlayer.getUUID().equals(playerId)
-                                && ChannelManager.isPlayerOnFrequency(otherPlayer, frequency)) {
+                                && com.Theus452.walkietalkie.util.WalkieMessageHelper.isAudibleOnFrequency(otherPlayer, frequency)) {
                             otherPlayer.sendSystemMessage(lostMessage);
                         }
                     }
                     ChannelRegistry.get(server).removeMember(frequency, playerId, server);
+                    Set<String> active = ACTIVE_FREQUENCIES.get(playerId);
+                    if (active != null) {
+                        active.remove(frequency);
+                    }
                 }
                 return true;
             });
@@ -323,6 +458,12 @@ public final class ConnectionManager {
     }
 
     private static int countWalkieTalkiesWithFrequency(ServerPlayer player, String frequency) {
+        if (player == null || frequency == null || frequency.isEmpty()) {
+            return 0;
+        }
+        if (ChannelRegistry.get(player.server).getChannel(frequency) == null && !WalkieBlockRegistry.hasFrequency(frequency)) {
+            return 0;
+        }
         int count = 0;
         for (ItemStack stack : player.getInventory().items) {
             if (stack.getItem() instanceof WalkieTalkieItem

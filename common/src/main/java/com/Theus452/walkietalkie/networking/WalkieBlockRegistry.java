@@ -256,6 +256,63 @@ public final class WalkieBlockRegistry {
         REVOCATIONS.clear();
     }
 
+    public static void pruneStaleConnections(MinecraftServer server) {
+        if (server == null) {
+            return;
+        }
+        CONNECTED_PLAYERS.entrySet().removeIf(playerEntry -> {
+            UUID playerId = playerEntry.getKey();
+            Map<String, Set<GlobalPos>> freqs = playerEntry.getValue();
+            if (freqs == null) {
+                return true;
+            }
+            freqs.entrySet().removeIf(freqEntry -> {
+                String frequency = freqEntry.getKey();
+                Set<GlobalPos> blocks = freqEntry.getValue();
+                if (blocks == null) {
+                    return true;
+                }
+                blocks.removeIf(globalPos -> {
+                    if (globalPos == null) {
+                        return true;
+                    }
+                    ServerLevel level = server.getLevel(globalPos.dimension());
+                    if (level == null) {
+                        return false;
+                    }
+                    return !isActiveBlock(level, globalPos.pos(), frequency);
+                });
+                return blocks.isEmpty();
+            });
+            return freqs.isEmpty();
+        });
+        BY_FREQUENCY.entrySet().removeIf(freqEntry -> {
+            String frequency = freqEntry.getKey();
+            Set<GlobalPos> blocks = freqEntry.getValue();
+            if (blocks == null) {
+                return true;
+            }
+            blocks.removeIf(globalPos -> {
+                if (globalPos == null) {
+                    return true;
+                }
+                ServerLevel level = server.getLevel(globalPos.dimension());
+                if (level == null) {
+                    return false;
+                }
+                return !isActiveBlock(level, globalPos.pos(), frequency);
+            });
+            return blocks.isEmpty();
+        });
+    }
+
+    public static void removePlayer(UUID playerId) {
+        if (playerId == null) {
+            return;
+        }
+        CONNECTED_PLAYERS.remove(playerId);
+    }
+
     private static boolean isActiveBlock(ServerLevel level, BlockPos pos, String frequency) {
         BlockEntity blockEntity = level.getBlockEntity(pos);
         return blockEntity instanceof WalkieTalkieBlockEntity walkie

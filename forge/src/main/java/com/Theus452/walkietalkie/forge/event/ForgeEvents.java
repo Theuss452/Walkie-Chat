@@ -62,8 +62,19 @@ public class ForgeEvents {
                 sender.sendSystemMessage(Component.translatable("message.walkietalkie.define.frequency"));
                 return;
             }
+            if (com.Theus452.walkietalkie.channel.ChannelRegistry.get(server).getChannel(frequency) == null
+                    && !com.Theus452.walkietalkie.networking.WalkieBlockRegistry.hasFrequency(frequency)) {
+                sender.sendSystemMessage(Component.translatable("gui.walkietalkie.error.channel_not_found"));
+                return;
+            }
             if (!ChannelManager.canAccess(sender, frequency)) {
                 sender.sendSystemMessage(Component.translatable("gui.walkietalkie.error.private_access"));
+                return;
+            }
+            if (!WalkieMessageHelper.hasWalkieTalkieWithFrequency(sender, frequency)
+                    && !com.Theus452.walkietalkie.networking.WalkieBlockRegistry.isPlayerConnectedToAnyBlock(sender.getUUID(), frequency)
+                    && !com.Theus452.walkietalkie.networking.WalkieBlockRegistry.hasOwnedFrequency(sender.getUUID(), frequency)) {
+                sender.sendSystemMessage(Component.translatable("gui.walkietalkie.error.channel_unavailable"));
                 return;
             }
             WalkieMessageHelper.broadcastMessage(server, sender, frequency, event.getRawText());
@@ -95,6 +106,21 @@ public class ForgeEvents {
 
     @SubscribeEvent
     public void onItemPickup(PlayerEvent.ItemPickupEvent event) {
+        if (event.getEntity() instanceof ServerPlayer player && event.getStack().getItem() instanceof WalkieTalkieItem) {
+            String frequency = WalkieTalkieItem.getFrequency(event.getStack());
+            if (!frequency.isEmpty()) {
+                ConnectionManager.cancelDisconnect(player, frequency);
+                ConnectionManager.refreshPlayer(player);
+            }
+        }
+    }
+
+    @SubscribeEvent
+    public void onPlayerLoggedOut(PlayerEvent.PlayerLoggedOutEvent event) {
+        if (event.getEntity() != null) {
+            ConnectionManager.onPlayerLoggedOut(event.getEntity().getUUID());
+            com.Theus452.walkietalkie.networking.WalkieBlockRegistry.removePlayer(event.getEntity().getUUID());
+        }
     }
 
     @SubscribeEvent

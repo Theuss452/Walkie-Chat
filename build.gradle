@@ -13,6 +13,13 @@ allprojects {
     version = rootProject.mod_version
 }
 
+// Local-only second client run configs (runClient2) for multiplayer testing.
+// Guarded by exists() so a missing file never breaks the build.
+def localRuns = rootProject.file('local-runs.gradle')
+if (localRuns.exists()) {
+    apply from: localRuns
+}
+
 subprojects {
     apply plugin: 'dev.architectury.loom'
     apply plugin: 'architectury-plugin'

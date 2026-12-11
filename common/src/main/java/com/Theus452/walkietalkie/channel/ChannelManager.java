@@ -210,6 +210,7 @@ public final class ChannelManager {
         block.addConnectedPlayer(player.getUUID());
         registry.addMember(frequency, player.getUUID(), player.getDisplayName().getString(), player.server);
         sendResult(player, true, frequency, "gui.walkietalkie.success.created", ChannelActionType.CREATE, requestId);
+        player.sendSystemMessage(Component.translatable("message.walkietalkie.join.self", frequency).withStyle(ChatFormatting.GREEN));
         ConnectionManager.syncActiveChannels(player.server);
     }
 
@@ -235,14 +236,14 @@ public final class ChannelManager {
             sendResult(player, false, "", "gui.walkietalkie.error.channel_not_found", ChannelActionType.JOIN, requestId);
             return;
         }
+        boolean alreadyOnFrequency = registry.isMember(frequency, player.getUUID())
+                || isPlayerOnFrequency(player, frequency);
         if (definition.passwordProtected()) {
-            if (!hasAccess(player, frequency)) {
-                if (!definition.matchesPassword(password)) {
-                    sendResult(player, false, "", "gui.walkietalkie.error.password", ChannelActionType.JOIN, requestId);
-                    return;
-                }
-                grantAccess(player, frequency);
+            if (!definition.matchesPassword(password)) {
+                sendResult(player, false, "", "gui.walkietalkie.error.password", ChannelActionType.JOIN, requestId);
+                return;
             }
+            grantAccess(player, frequency);
         }
         WalkieBlockRegistry.clearRevocation(player.getUUID(), frequency);
         if (isOwner) {
@@ -252,6 +253,17 @@ public final class ChannelManager {
         registry.addMember(frequency, player.getUUID(), player.getDisplayName().getString(), player.server);
         block.playReceiveSound((ServerPlayer) null);
         sendResult(player, true, frequency, "gui.walkietalkie.success.joined", ChannelActionType.JOIN, requestId);
+        if (!alreadyOnFrequency) {
+            player.sendSystemMessage(Component.translatable("message.walkietalkie.join.self", frequency).withStyle(ChatFormatting.GREEN));
+            Component joinMessage = Component.literal("[Walkie-Talkie] ").withStyle(ChatFormatting.GREEN)
+                    .append(Component.translatable("message.walkietalkie.join.other", player.getDisplayName())
+                            .withStyle(ChatFormatting.YELLOW));
+            for (ServerPlayer otherPlayer : player.server.getPlayerList().getPlayers()) {
+                if (otherPlayer != player && com.Theus452.walkietalkie.util.WalkieMessageHelper.isAudibleOnFrequency(otherPlayer, frequency)) {
+                    otherPlayer.sendSystemMessage(joinMessage);
+                }
+            }
+        }
         ConnectionManager.syncActiveChannels(player.server);
     }
 
@@ -275,18 +287,19 @@ public final class ChannelManager {
             } else {
                 block.removeConnectedPlayer(player.getUUID());
             }
-            if (!hasTunedWalkie(player, oldFreq)
-                    && WalkieBlockRegistry.getOwnedBlockCount(player.getUUID(), oldFreq) == 0
-                    && !WalkieBlockRegistry.isPlayerConnectedToAnyBlock(player.getUUID(), oldFreq)) {
+            boolean stillOnFrequency = hasTunedWalkie(player, oldFreq)
+                    || WalkieBlockRegistry.getOwnedBlockCount(player.getUUID(), oldFreq) > 0
+                    || WalkieBlockRegistry.isPlayerConnectedToAnyBlock(player.getUUID(), oldFreq);
+            if (!stillOnFrequency) {
                 ConnectionManager.cancelDisconnect(player, oldFreq);
                 ChannelRegistry.get(player.server).removeMember(oldFreq, player.getUUID(), player.server);
-            }
-            Component leaveMessage = Component.literal("[Walkie-Talkie] ").withStyle(ChatFormatting.GREEN)
-                    .append(Component.translatable("message.walkietalkie.leave.other", player.getDisplayName())
-                            .withStyle(ChatFormatting.YELLOW));
-            for (ServerPlayer otherPlayer : player.server.getPlayerList().getPlayers()) {
-                if (otherPlayer != player && isPlayerOnFrequency(otherPlayer, oldFreq)) {
-                    otherPlayer.sendSystemMessage(leaveMessage);
+                Component leaveMessage = Component.literal("[Walkie-Talkie] ").withStyle(ChatFormatting.GREEN)
+                        .append(Component.translatable("message.walkietalkie.leave.other", player.getDisplayName())
+                                .withStyle(ChatFormatting.YELLOW));
+                for (ServerPlayer otherPlayer : player.server.getPlayerList().getPlayers()) {
+                    if (otherPlayer != player && com.Theus452.walkietalkie.util.WalkieMessageHelper.isAudibleOnFrequency(otherPlayer, oldFreq)) {
+                        otherPlayer.sendSystemMessage(leaveMessage);
+                    }
                 }
             }
             ConnectionManager.removeEmptyChannels(player.server);
@@ -314,6 +327,13 @@ public final class ChannelManager {
         if (player == null || frequency == null || frequency.isEmpty()) {
             return false;
         }
+        if (ChannelRegistry.get(player.server).getChannel(frequency) == null
+                && !WalkieBlockRegistry.hasFrequency(frequency)) {
+            return false;
+        }
+        if (!canAccess(player, frequency)) {
+            return false;
+        }
         if (hasTunedWalkie(player, frequency)) {
             return true;
         }
@@ -321,6 +341,17 @@ public final class ChannelManager {
             return true;
         }
         return WalkieBlockRegistry.isPlayerConnectedToAnyBlock(player.getUUID(), frequency);
+    }
+
+    public static boolean isLockedPrivate(ServerPlayer player, String frequency) {
+        if (player == null || frequency == null || frequency.isEmpty() || player.server == null) {
+            return false;
+        }
+        ChannelRegistry.ChannelDefinition definition = ChannelRegistry.get(player.server).getChannel(frequency);
+        if (definition == null || !definition.passwordProtected()) {
+            return false;
+        }
+        return !hasAccess(player, frequency);
     }
 
     public static boolean canAccess(ServerPlayer player, String frequency) {
@@ -335,6 +366,13 @@ public final class ChannelManager {
     }
 
     public static boolean hasTunedWalkie(ServerPlayer player, String frequency) {
+        if (player == null || frequency == null || frequency.isEmpty() || player.server == null) {
+            return false;
+        }
+        if (ChannelRegistry.get(player.server).getChannel(frequency) == null
+                && !WalkieBlockRegistry.hasFrequency(frequency)) {
+            return false;
+        }
         if (!canAccess(player, frequency)) {
             return false;
         }
@@ -365,10 +403,6 @@ public final class ChannelManager {
         changed |= sanitizeStacks(player, player.getInventory().offhand);
         if (changed) {
             player.getInventory().setChanged();
-            player.sendSystemMessage(
-                    Component.translatable("message.walkietalkie.channel_access_cleared")
-                            .withStyle(ChatFormatting.GRAY)
-            );
         }
     }
 
@@ -382,12 +416,22 @@ public final class ChannelManager {
             java.util.List<java.util.UUID> membersCopy = new java.util.ArrayList<>(definition.members());
             for (java.util.UUID memberId : membersCopy) {
                 ServerPlayer player = server.getPlayerList().getPlayer(memberId);
-                if (player != null && !hasTunedWalkie(player, freq) && !WalkieBlockRegistry.hasOwnedFrequency(memberId, freq) && !WalkieBlockRegistry.isPlayerConnectedToAnyBlock(memberId, freq)) {
+                if (player == null) {
+                    continue;
+                }
+                if (com.Theus452.walkietalkie.util.ConnectionManager.hasPendingDisconnect(memberId, freq)) {
+                    continue;
+                }
+                if (!hasTunedWalkie(player, freq) && !WalkieBlockRegistry.hasOwnedFrequency(memberId, freq) && !WalkieBlockRegistry.isPlayerConnectedToAnyBlock(memberId, freq)) {
                     registry.removeMember(freq, memberId, server);
                     changed = true;
                 }
             }
-            if (definition.members().isEmpty() && !WalkieBlockRegistry.hasFrequency(freq)) {
+            ChannelRegistry.ChannelDefinition current = registry.getChannel(freq);
+            if (current != null && current.members().isEmpty() && !WalkieBlockRegistry.hasFrequency(freq)) {
+                if (com.Theus452.walkietalkie.util.ConnectionManager.hasPendingDisconnectForFrequency(freq)) {
+                    continue;
+                }
                 registry.remove(freq);
                 changed = true;
             }
@@ -467,7 +511,7 @@ public final class ChannelManager {
                 .append(Component.translatable("message.walkietalkie.leave.other", player.getDisplayName())
                         .withStyle(ChatFormatting.YELLOW));
         for (ServerPlayer otherPlayer : player.server.getPlayerList().getPlayers()) {
-            if (otherPlayer != player && isPlayerOnFrequency(otherPlayer, frequency)) {
+            if (otherPlayer != player && com.Theus452.walkietalkie.util.WalkieMessageHelper.isAudibleOnFrequency(otherPlayer, frequency)) {
                 otherPlayer.sendSystemMessage(leaveMessage);
             }
         }
@@ -484,6 +528,7 @@ public final class ChannelManager {
         if (oldFrequency.equals(frequency)) {
             return;
         }
+        boolean alreadyOnFrequency = !frequency.isEmpty() && isPlayerOnFrequency(player, frequency);
         boolean keepsOldFrequency = hasOtherWalkieWithFrequency(player, oldFrequency, stack)
                 || WalkieBlockRegistry.hasOwnedFrequency(player.getUUID(), oldFrequency)
                 || WalkieBlockRegistry.isPlayerConnectedToAnyBlock(player.getUUID(), oldFrequency);
@@ -494,7 +539,7 @@ public final class ChannelManager {
                     .append(Component.translatable("message.walkietalkie.leave.other", player.getDisplayName())
                             .withStyle(ChatFormatting.YELLOW));
             for (ServerPlayer otherPlayer : player.server.getPlayerList().getPlayers()) {
-                if (otherPlayer != player && isPlayerOnFrequency(otherPlayer, oldFrequency)) {
+                if (otherPlayer != player && com.Theus452.walkietalkie.util.WalkieMessageHelper.isAudibleOnFrequency(otherPlayer, oldFrequency)) {
                     otherPlayer.sendSystemMessage(leaveMessage);
                 }
             }
@@ -505,6 +550,17 @@ public final class ChannelManager {
         if (!frequency.isEmpty()) {
             WalkieBlockRegistry.clearRevocation(player.getUUID(), frequency);
             ChannelRegistry.get(player.server).addMember(frequency, player.getUUID(), player.getDisplayName().getString(), player.server);
+            if (!alreadyOnFrequency) {
+                player.sendSystemMessage(Component.translatable("message.walkietalkie.join.self", frequency).withStyle(ChatFormatting.GREEN));
+                Component joinMessage = Component.literal("[Walkie-Talkie] ").withStyle(ChatFormatting.GREEN)
+                        .append(Component.translatable("message.walkietalkie.join.other", player.getDisplayName())
+                                .withStyle(ChatFormatting.YELLOW));
+                for (ServerPlayer otherPlayer : player.server.getPlayerList().getPlayers()) {
+                    if (otherPlayer != player && com.Theus452.walkietalkie.util.WalkieMessageHelper.isAudibleOnFrequency(otherPlayer, frequency)) {
+                        otherPlayer.sendSystemMessage(joinMessage);
+                    }
+                }
+            }
         }
         if (!oldFrequency.isEmpty() && !keepsOldFrequency) {
             ConnectionManager.removeEmptyChannels(player.server);
@@ -548,7 +604,7 @@ public final class ChannelManager {
                 continue;
             }
             ChannelRegistry.ChannelDefinition definition = registry.getChannel(frequency);
-            if (definition != null && definition.passwordProtected() && !hasAccess(player, frequency)) {
+            if (definition == null && !WalkieBlockRegistry.hasFrequency(frequency)) {
                 WalkieTalkieItem.setFrequency(stack, "");
                 changed = true;
             }

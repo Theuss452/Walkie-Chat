@@ -44,8 +44,19 @@ public class FabricEvents {
                     sender.sendSystemMessage(Component.translatable("message.walkietalkie.define.frequency"));
                     return false;
                 }
+                if (com.Theus452.walkietalkie.channel.ChannelRegistry.get(server).getChannel(frequency) == null
+                        && !com.Theus452.walkietalkie.networking.WalkieBlockRegistry.hasFrequency(frequency)) {
+                    sender.sendSystemMessage(Component.translatable("gui.walkietalkie.error.channel_not_found"));
+                    return false;
+                }
                 if (!ChannelManager.canAccess(sender, frequency)) {
                     sender.sendSystemMessage(Component.translatable("gui.walkietalkie.error.private_access"));
+                    return false;
+                }
+                if (!WalkieMessageHelper.hasWalkieTalkieWithFrequency(sender, frequency)
+                        && !com.Theus452.walkietalkie.networking.WalkieBlockRegistry.isPlayerConnectedToAnyBlock(sender.getUUID(), frequency)
+                        && !com.Theus452.walkietalkie.networking.WalkieBlockRegistry.hasOwnedFrequency(sender.getUUID(), frequency)) {
+                    sender.sendSystemMessage(Component.translatable("gui.walkietalkie.error.channel_unavailable"));
                     return false;
                 }
                 WalkieMessageHelper.broadcastMessage(server, sender, frequency, message.signedContent());
@@ -78,5 +89,11 @@ public class FabricEvents {
         });
 
         ServerTickEvents.END_SERVER_TICK.register(ConnectionManager::tick);
+        net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
+            if (handler != null && handler.player != null) {
+                ConnectionManager.onPlayerLoggedOut(handler.player.getUUID());
+                com.Theus452.walkietalkie.networking.WalkieBlockRegistry.removePlayer(handler.player.getUUID());
+            }
+        });
     }
 }

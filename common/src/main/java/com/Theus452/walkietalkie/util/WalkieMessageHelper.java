@@ -54,6 +54,18 @@ public final class WalkieMessageHelper {
         if (server == null || sender == null || frequency == null || frequency.isEmpty() || rawText == null || rawText.isEmpty()) {
             return false;
         }
+        com.Theus452.walkietalkie.channel.ChannelRegistry.ChannelDefinition senderDefinition = com.Theus452.walkietalkie.channel.ChannelRegistry.get(server).getChannel(frequency);
+        if (senderDefinition == null && !WalkieBlockRegistry.hasFrequency(frequency)) {
+            return false;
+        }
+        if (!com.Theus452.walkietalkie.channel.ChannelManager.canAccess(sender, frequency)) {
+            return false;
+        }
+        boolean senderHolds = hasWalkieTalkieWithFrequency(sender, frequency)
+                || findNearbyActiveBlock(sender, frequency) != null;
+        if (!senderHolds) {
+            return false;
+        }
 
         sender.sendSystemMessage(createWalkieTalkieMessage(sender, rawText, frequency, countWalkieTalkies(sender) > 1));
         WalkieNetworkHandler.sendPushMessage(sender, frequency, sender.getName().getString(), rawText);
@@ -71,22 +83,18 @@ public final class WalkieMessageHelper {
 
         for (ServerPlayer receiver : server.getPlayerList().getPlayers()) {
             if (receiver == sender) continue;
+            if (!com.Theus452.walkietalkie.channel.ChannelManager.canAccess(receiver, frequency)) {
+                continue;
+            }
             boolean hasRadio = hasWalkieTalkieWithFrequency(receiver, frequency);
-            boolean isConnectedToBlock = WalkieBlockRegistry.isPlayerConnectedToAnyBlock(receiver.getUUID(), frequency);
-            if (isPrivate) {
-                if ((hasRadio || isConnectedToBlock) && com.Theus452.walkietalkie.channel.ChannelManager.canAccess(receiver, frequency)) {
-                    recipients.add(receiver);
-                }
-            } else {
-                if (hasRadio || isConnectedToBlock) {
-                    recipients.add(receiver);
-                }
-                WalkieTalkieBlockEntity nearbyBlock = findNearbyActiveBlock(receiver, frequency);
-                if (nearbyBlock != null) {
-                    recipients.add(receiver);
-                    blockRecipients.add(receiver);
-                    blockListeners.computeIfAbsent(nearbyBlock, ignored -> new HashSet<>()).add(receiver);
-                }
+            if (hasRadio) {
+                recipients.add(receiver);
+            }
+            WalkieTalkieBlockEntity nearbyBlock = findNearbyActiveBlock(receiver, frequency);
+            if (nearbyBlock != null) {
+                recipients.add(receiver);
+                blockRecipients.add(receiver);
+                blockListeners.computeIfAbsent(nearbyBlock, ignored -> new HashSet<>()).add(receiver);
             }
         }
 
@@ -175,8 +183,25 @@ public final class WalkieMessageHelper {
     }
 
 
+    public static boolean isAudibleOnFrequency(ServerPlayer player, String frequency) {
+        if (player == null || frequency == null || frequency.isEmpty()) {
+            return false;
+        }
+        if (hasWalkieTalkieWithFrequency(player, frequency)) {
+            return true;
+        }
+        return findNearbyActiveBlock(player, frequency) != null;
+    }
+
     public static boolean hasWalkieTalkieWithFrequency(ServerPlayer player, String frequency) {
-        if (player == null || frequency == null || frequency.isEmpty()) return false;
+        if (player == null || frequency == null || frequency.isEmpty() || player.server == null) return false;
+        if (!com.Theus452.walkietalkie.channel.ChannelManager.canAccess(player, frequency)) {
+            return false;
+        }
+        if (com.Theus452.walkietalkie.channel.ChannelRegistry.get(player.server).getChannel(frequency) == null
+                && !WalkieBlockRegistry.hasFrequency(frequency)) {
+            return false;
+        }
         for (ItemStack stack : player.getInventory().items) {
             if (stack.getItem() instanceof WalkieTalkieItem && frequency.equals(WalkieTalkieItem.getFrequency(stack))) {
                 return true;

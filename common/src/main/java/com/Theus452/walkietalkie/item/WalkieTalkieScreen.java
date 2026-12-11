@@ -193,9 +193,25 @@ public final class WalkieTalkieScreen extends Screen {
             } else {
                 String sourceFrequency = itemFrequency();
                 if (!sourceFrequency.isEmpty()) {
-                    currentFrequency = sourceFrequency;
-                    active = true;
-                    currentTab = Tab.CHAT;
+                    PacketSyncChannels.ChannelInfo sourceInfo = findChannel(sourceFrequency);
+                    if (sourceInfo == null && !ChannelCache.get().isEmpty()) {
+                        currentFrequency = "";
+                        active = false;
+                        currentTab = Tab.CHANNELS;
+                    } else if (sourceInfo != null && sourceInfo.passwordProtected()
+                            && (sourceInfo.playerCount() < 0 || !sourceInfo.players().contains(myName))) {
+                        currentFrequency = "";
+                        active = false;
+                        currentTab = Tab.CHANNELS;
+                        selectedChannel = sourceInfo;
+                        statusKey = "gui.walkietalkie.error.password_required";
+                        statusSuccess = false;
+                        statusExpiresAt = System.currentTimeMillis() + 3_500L;
+                    } else {
+                        currentFrequency = sourceFrequency;
+                        active = true;
+                        currentTab = Tab.CHAT;
+                    }
                 } else {
                     currentFrequency = "";
                     active = false;
@@ -285,11 +301,36 @@ public final class WalkieTalkieScreen extends Screen {
             case CHAT -> drawChatTab(graphics, px, contentY, bgMouseX, bgMouseY);
             case INFO -> drawInfoTab(graphics, px, contentY, bgMouseX, bgMouseY);
         }
+        boolean popupPasswordVisible = showConfirmPopup && showPopupPasswordBox;
+        if (popupPasswordInput != null && popupPasswordVisible) {
+            popupPasswordInput.visible = false;
+        }
         super.render(graphics, bgMouseX, bgMouseY, partialTick);
+        if (popupPasswordInput != null && popupPasswordVisible) {
+            popupPasswordInput.visible = true;
+        }
         drawStatusBar(graphics, px, py);
         if (showConfirmPopup) {
-            drawConfirmPopup(graphics, px, py, mouseX, mouseY);
+            drawConfirmPopup(graphics, px, py, mouseX, mouseY, partialTick);
         }
+    }
+
+    private void layoutPopupPasswordInput(int px, int py) {
+        if (popupPasswordInput == null || font == null) {
+            return;
+        }
+        boolean multiChoice = !confirmPopupBtn2Text.getString().isEmpty();
+        int pw = multiChoice ? 220 : 210;
+        java.util.List<FormattedCharSequence> descLines = font.split(confirmPopupDesc, pw - 20);
+        int ph = getPopupHeight(descLines);
+        int x = px + (PANEL_W - pw) / 2;
+        int y = py + (PANEL_H - ph) / 2;
+        int lineY = y + 22 + descLines.size() * 10;
+        int inputY = lineY + 4;
+        popupPasswordInput.setX(x + 20);
+        popupPasswordInput.setY(inputY);
+        popupPasswordInput.setWidth(pw - 58);
+        popupPasswordInput.visible = true;
     }
 
     private void drawPanel(GuiGraphics graphics, int px, int py) {
@@ -741,11 +782,11 @@ public final class WalkieTalkieScreen extends Screen {
         return Math.max(76, 52 + descLines.size() * 10);
     }
 
-    private void drawConfirmPopup(GuiGraphics graphics, int px, int py, int mouseX, int mouseY) {
-        renderConfirmPopup(graphics, mouseX, mouseY, px, py);
+    private void drawConfirmPopup(GuiGraphics graphics, int px, int py, int mouseX, int mouseY, float partialTick) {
+        renderConfirmPopup(graphics, mouseX, mouseY, px, py, partialTick);
     }
 
-    private void renderConfirmPopup(GuiGraphics graphics, int mouseX, int mouseY, int px, int py) {
+    private void renderConfirmPopup(GuiGraphics graphics, int mouseX, int mouseY, int px, int py, float partialTick) {
         graphics.pose().pushPose();
         graphics.pose().translate(0, 0, 400);
         boolean multiChoice = !confirmPopupBtn2Text.getString().isEmpty();
@@ -770,7 +811,9 @@ public final class WalkieTalkieScreen extends Screen {
                 popupPasswordInput.setX(x + 20);
                 popupPasswordInput.setY(inputY);
                 popupPasswordInput.setWidth(pw - 58);
+                popupPasswordInput.visible = true;
                 drawInputFrame(graphics, popupPasswordInput);
+                popupPasswordInput.render(graphics, mouseX, mouseY, partialTick);
             }
             Rect eye = new Rect(x + pw - 34, inputY, 14, 14);
             drawPasswordVisibilityButton(graphics, eye, showPopupPassword, eye.contains(mouseX, mouseY));
@@ -1624,6 +1667,27 @@ public final class WalkieTalkieScreen extends Screen {
             updateWidgetVisibility();
             focusInput(quickFrequencyInput);
             Platform.getHelper().sendToServer(new PacketRequestChannels());
+            return;
+        }
+        if (active && !isBlockMode() && !heldFrequency.isEmpty() && pendingAction == null && !ChannelCache.get().isEmpty()) {
+            PacketSyncChannels.ChannelInfo info = findChannel(heldFrequency);
+            if (info == null) {
+                currentFrequency = "";
+                active = false;
+                currentTab = Tab.CHANNELS;
+                selectedChannel = null;
+                showStatus("gui.walkietalkie.error.channel_not_found", false);
+                updateWidgetVisibility();
+                focusInput(quickFrequencyInput);
+            } else if (info.passwordProtected() && (info.playerCount() < 0 || !info.players().contains(myName))) {
+                currentFrequency = "";
+                active = false;
+                currentTab = Tab.CHANNELS;
+                selectedChannel = info;
+                showStatus("gui.walkietalkie.error.password_required", false);
+                updateWidgetVisibility();
+                focusInput(joinPasswordInput);
+            }
         }
     }
 
